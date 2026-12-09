@@ -20,6 +20,7 @@ import argparse
 import datetime as dt
 from pathlib import Path
 from unittest.mock import patch
+from typing import Optional
 
 import numpy as np
 import pytest
@@ -335,7 +336,7 @@ class TestBatchPressureLevels:
 class TestGeopotentialUnitsDetection:
     """_load_pressure_level has to tell geopotential from geopotential height."""
 
-    def _write(self, path: Path, z_values: np.ndarray, units: str | None) -> Path:
+    def _write(self, path: Path, z_values: np.ndarray, units: Optional[str]) -> Path:
         attrs = {'units': units} if units is not None else {}
         t = np.broadcast_to(
             _t_profile(len(z_values))[::-1][np.newaxis, np.newaxis, np.newaxis, :],

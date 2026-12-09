@@ -32,6 +32,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
+from typing import Optional
 
 import numpy as np
 import xarray as xr
@@ -70,7 +71,7 @@ CASES = [
 COMPARED_VARS = ('t', 'p', 'e', 'wet', 'hydro', 'wet_total', 'hydro_total')
 
 
-def load_raw(raw_file: str, commit: str | None, work_dir: Path) -> xr.Dataset:
+def load_raw(raw_file: str, commit: Optional[str], work_dir: Path) -> xr.Dataset:
     """Load a raw file from the working tree, or from git history if a commit is given."""
     if commit is None:
         path = REPO / raw_file

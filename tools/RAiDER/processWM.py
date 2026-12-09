@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 from pathlib import Path
+from typing import List, Optional, Tuple, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -30,11 +31,11 @@ from RAiDER.models.weatherModel import WeatherModel, checkContainment_raw, make_
 def prepareWeatherModel(
     weather_model: WeatherModel,
     time: dt.datetime,
-    ll_bounds: list | tuple | np.ndarray,
+    ll_bounds: Union[List, Tuple, np.ndarray],
     download_only: bool = False,
     makePlots: bool = False,
     force_download: bool = False,
-) -> str | None:
+) -> Optional[str]:
     """Parse inputs to download and prepare a weather model grid for interpolation.
 
     Args:
