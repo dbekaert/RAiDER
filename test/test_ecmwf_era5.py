@@ -391,7 +391,7 @@ class TestMakeDataCubes:
         era5.set_latlon_bounds([48.0, 53.0, 9.0, 15.0])
         era5.setLevelType('ml')
 
-        lats, lons, _, _, t, q, lnsp, z = era5._makeDataCubes(f)
+        lats, lons, _, _, t, q, lnsp, z, _ = era5._makeDataCubes(f)
 
         assert t.shape == (_NLEV, _NLAT, _NLON)
         assert q.shape == (_NLEV, _NLAT, _NLON)

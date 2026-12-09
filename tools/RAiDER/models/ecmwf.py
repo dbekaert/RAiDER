@@ -97,7 +97,10 @@ class ECMWF(WeatherModel):
         populated.
         """
         filename = filename if filename is not None else self.files[0]
-        self._load_model_level(filename)
+        if self._model_level_type == 'pl':
+            self._load_pressure_level(filename, *args, **kwargs)
+        else:
+            self._load_model_level(filename, *args, **kwargs)
 
     def _fetch(self, out: Path) -> None:
         """Fetch a weather model from ECMWF."""
@@ -387,6 +390,8 @@ class ECMWF(WeatherModel):
     def _load_model_level(self, filename, *args, **kwargs) -> None:
         # read data from netcdf file
         lats, lons, _, _, t, q, lnsp, z, z_surface = self._makeDataCubes(Path(filename))
+        lats = np.asarray(lats, dtype=np.float64).copy()
+        lons = np.asarray(lons, dtype=np.float64).copy()
 
         # The stored lowest full level, to check the loaded t against below. Only
         # files whose z is a genuine full-level cube alongside a separate surface
@@ -507,8 +512,8 @@ class ECMWF(WeatherModel):
             z = ds['z'].values.astype(np.float64)
             t = ds['t'].values
             q = ds['q'].values
-            lats = ds['latitude'].values
-            lons = ds['longitude'].values
+            lats = np.asarray(ds['latitude'].values, dtype=np.float64).copy()
+            lons = np.asarray(ds['longitude'].values, dtype=np.float64).copy()
             levels = ds[lev_dim].values * 100  # hPa -> Pa
             z_units = ds['z'].attrs.get('units', '')
 

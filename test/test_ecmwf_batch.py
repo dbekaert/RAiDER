@@ -233,19 +233,19 @@ class TestBatchModelLevels:
     def test_files_are_readable_by_makeDataCubes(self, era5: ERA5, batched_ml) -> None:
         """The batch writer and the reader have to agree on the layout."""
         for _, path in batched_ml:
-            lats, lons, _, _, t, q, lnsp, z = era5._makeDataCubes(path)
+            lats, lons, _, _, t, q, lnsp, z, _ = era5._makeDataCubes(path)
             assert t.shape == (NLEV_ML, len(lats), len(lons))
             assert q.shape == t.shape
             assert z.shape == t.shape
             assert lnsp.shape == (len(lats), len(lons))
 
     def test_lnsp_round_trips_as_a_surface_field(self, era5: ERA5, batched_ml) -> None:
-        _, _, _, _, _, _, lnsp, _ = era5._makeDataCubes(batched_ml[0][1])
+        _, _, _, _, _, _, lnsp, _, _ = era5._makeDataCubes(batched_ml[0][1])
         np.testing.assert_allclose(np.exp(lnsp), SURFACE_PRESSURE, rtol=1e-5)
 
     def test_z_is_a_full_model_level_cube(self, era5: ERA5, batched_ml) -> None:
         """CDS supplies z at the surface only; the batch writer fills every level."""
-        _, _, _, _, _, _, _, z = era5._makeDataCubes(batched_ml[0][1])
+        _, _, _, _, _, _, _, z, _ = era5._makeDataCubes(batched_ml[0][1])
         assert np.ptp(z[:, 0, 0]) > 1_000, 'z looks constant in level; calcgeoh did not run'
 
     def test_load_model_level_populates_the_model(self, era5: ERA5, batched_ml) -> None:
@@ -261,7 +261,7 @@ class TestBatchModelLevels:
             era5._get_from_cds(*BOUNDS[:1], *BOUNDS[1:], dt.datetime(2020, 1, 1, 0), out)
 
         assert len(FakeCDSClient.requests) == 2
-        _, _, _, _, t, _, lnsp, _ = era5._makeDataCubes(out)
+        _, _, _, _, t, _, lnsp, _, _ = era5._makeDataCubes(out)
         assert t.shape == (NLEV_ML, NLAT, NLON)
         assert lnsp.shape == (NLAT, NLON)
 
