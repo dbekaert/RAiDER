@@ -190,8 +190,8 @@ def test_load_model_level_populates_the_model(era5: ERA5, fetched: Path) -> None
 def test_z_surface_round_trips_as_a_surface_field(era5: ERA5, fetched: Path) -> None:
     """The downloaded surface geopotential survives the post-processing unchanged."""
     with xr.open_dataset(fetched) as ds:
-        # on-disk layout: aligned on the level coordinate, like lnsp
-        assert ds['z_surface'].dims == ds['t'].dims
+        assert ds['z_surface'].dims == ('valid_time', 'sfc_level', 'latitude', 'longitude')
+        assert ds['z_surface'].sizes['sfc_level'] == 1
 
     *_, z_surface = era5._makeDataCubes(fetched)
 
@@ -226,9 +226,10 @@ def test_unreadable_z_surface_raises(era5: ERA5, fetched: Path, tmp_path: Path) 
     """A z_surface whose levels differ is not a surface field: raise, do not fall back."""
     bad_path = tmp_path / 'z_surface_two_levels.nc'
     with xr.open_dataset(fetched) as ds:
-        z_surface = ds['z_surface'].values.copy()
-        z_surface[0, 1] = z_surface[0, 0] + 1.0  # a second finite level, different from the first
-        ds['z_surface'] = (ds['z_surface'].dims, z_surface)
+        base = ds['z_surface'].isel(sfc_level=0, drop=True).values  # (1, NLAT, NLON)
+        two_lev = np.stack([base, base + 1.0], axis=1)             # (1, 2, NLAT, NLON)
+        ds = ds.drop_vars('z_surface').assign_coords(two_model_level=[1, 2])
+        ds['z_surface'] = (('valid_time', 'two_model_level', 'latitude', 'longitude'), two_lev)
         ds.to_netcdf(bad_path)
 
     with pytest.raises(ValueError, match='z_surface'):
@@ -246,10 +247,12 @@ def test_conflicting_partial_level_raises(era5: ERA5, fetched: Path, tmp_path: P
     for name in ('z_surface', 'lnsp'):
         bad_path = tmp_path / f'{name}_conflicting_partial_level.nc'
         with xr.open_dataset(fetched) as ds:
-            values = ds[name].values.copy()
-            values[0, 1] = values[0, 0] + 10_000.0
-            values[0, 1, 0, 0] = np.nan
-            ds[name] = (ds[name].dims, values)
+            base = ds[name].isel(sfc_level=0, drop=True).values
+            lvl1 = base + 10_000.0
+            lvl1[..., 0, 0] = np.nan
+            two_lev = np.stack([base, lvl1], axis=1)
+            ds = ds.drop_vars(name).assign_coords(two_model_level=[1, 2])
+            ds[name] = (('valid_time', 'two_model_level', 'latitude', 'longitude'), two_lev)
             ds.to_netcdf(bad_path)
 
         with pytest.raises(ValueError, match=name):
@@ -260,9 +263,11 @@ def test_inf_padding_raises(era5: ERA5, fetched: Path, tmp_path: Path) -> None:
     """Padding is NaN; levels filled with Inf are not recognized as padding."""
     bad_path = tmp_path / 'z_surface_inf_padding.nc'
     with xr.open_dataset(fetched) as ds:
-        values = ds['z_surface'].values.copy()
-        values[0, 1:] = np.inf
-        ds['z_surface'] = (ds['z_surface'].dims, values)
+        base = ds['z_surface'].isel(sfc_level=0, drop=True).values
+        inf_lev = np.full_like(base, np.inf)
+        two_lev = np.stack([base, inf_lev], axis=1)
+        ds = ds.drop_vars('z_surface').assign_coords(two_model_level=[1, 2])
+        ds['z_surface'] = (('valid_time', 'two_model_level', 'latitude', 'longitude'), two_lev)
         ds.to_netcdf(bad_path)
 
     with pytest.raises(ValueError, match='z_surface'):

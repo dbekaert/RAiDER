@@ -28,7 +28,7 @@ dependencies:
  - matplotlib
  - netcdf4
  - numpy
- - pandas
+ - pandas < 3
  - progressbar
  - pydap>3.2.2
  - pyogrio
