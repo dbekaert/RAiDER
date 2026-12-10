@@ -19,7 +19,7 @@ from RAiDER.logger import logger
 from RAiDER.models import plotWeather as plots
 from RAiDER.models.customExceptions import DatetimeOutsideRange
 from RAiDER.types import FloatArray1D, FloatArray2D, FloatArray3D, FloatArrayND
-from RAiDER.utilFcns import calcgeoh, clip_bbox, np_trapezoid, transform_coords
+from RAiDER.utilFcns import calcgeoh, clip_bbox, transform_coords
 
 
 TIME_RES = {
@@ -323,8 +323,33 @@ class WeatherModel(ABC):
         if time > dt.datetime.now(dt.timezone.utc) - self._lag_time:
             raise DatetimeOutsideRange(self.Model(), time)
 
+    def __model_levels__(self) -> None:
+        """Configure the model to use native/model levels.
+
+        Models that support model levels should override this to populate the
+        relevant level arrays (e.g. ``self._levels``, ``self._zlevels``).
+        """
+        raise NotImplementedError(f'Weather model {self.Model()} does not support model levels')
+
+    def __pressure_levels__(self) -> None:
+        """Configure the model to use pressure levels.
+
+        Models that support pressure levels should override this to populate the
+        relevant level arrays (e.g. ``self._levels``, ``self._zlevels``).
+        """
+        raise NotImplementedError(f'Weather model {self.Model()} does not support pressure levels')
+
     def setLevelType(self, levelType: str) -> None:
-        """Set the level type to model levels or pressure levels."""
+        """Set the level type to model levels or pressure levels.
+
+        Accepts the internal codes ('ml', 'nat' for model/native levels;
+        'pl', 'prs' for pressure levels) as well as the user-friendly aliases
+        'model' and 'pressure'.
+        """
+        # Map user-friendly aliases onto the internal codes.
+        aliases = {'model': 'ml', 'pressure': 'pl'}
+        levelType = aliases.get(levelType.lower(), levelType)
+
         if levelType in 'ml pl nat prs'.split():
             self._model_level_type = levelType
         else:
@@ -340,7 +365,7 @@ class WeatherModel(ABC):
         return 100 * pres
 
     def _get_heights(self, lats: np.ndarray, geo_hgt: np.ndarray, geo_ht_fill: np.ndarray = np.nan) -> None:
-        """Transform geo heights to WGS84 ellipsoidal heights."""
+        """Transform geopotential heights to geometric (geoid-referenced) heights."""
         geo_ht_fix = np.where(geo_hgt != geo_ht_fill, geo_hgt, np.nan)
         lats_full = np.broadcast_to(lats[..., np.newaxis], geo_ht_fix.shape)
         self._zs = util.geo_to_ht(lats_full, geo_ht_fix)
@@ -373,8 +398,19 @@ class WeatherModel(ABC):
         self._wet_refractivity = self._k2 * self._e / self._t + self._k3 * self._e / self._t**2
 
     def _get_hydro_refractivity(self) -> None:
-        """Calculate the hydrostatic delay from pressure and temperature."""
-        self._hydrostatic_refractivity = self._k1 * self._p / self._t
+        """Calculate the hydrostatic refractivity from pressure, temperature, and e.
+
+        Hydrostatic refractivity is k1 * P / Tv = k1 * Rd * rho (rho = total air
+        density, Davis et al. 1985), written here via the exact identity
+        k1 * P / Tv = k1 * (P - (1 - Rd/Rv) * e) / T. Using virtual temperature
+        (not T) is required for consistency with the k2' = k2 - k1*Rd/Rv wet
+        coefficient (0.233 K/Pa) used by all models; pairing k1*P/T with k2'
+        double-counts part of the water-vapor contribution (~2% of the wet
+        delay). This split matches the GNSS ZHD/ZWD convention.
+        """
+        self._hydrostatic_refractivity = (
+            self._k1 * (self._p - (1 - self._R_d / self._R_v) * self._e) / self._t
+        )
 
     def getWetRefractivity(self) -> np.ndarray:
         """Returns the data cube of refractivity."""
@@ -410,11 +446,12 @@ class WeatherModel(ABC):
         wet = self.getWetRefractivity()
         hydro = self.getHydroRefractivity()
 
-        # Get the integrated ZTD
-        wet_total, hydro_total = np.zeros(wet.shape), np.zeros(hydro.shape)
-        for level in range(wet.shape[2]):
-            wet_total[..., level] = 1e-6 * np_trapezoid(wet[..., level:], x=self._zs[level:], axis=2)
-            hydro_total[..., level] = 1e-6 * np_trapezoid(hydro[..., level:], x=self._zs[level:], axis=2)
+        # Get the integrated ZTD. Layers are integrated by exact quadrature of a
+        # shape-preserving (PCHIP) reconstruction rather than the trapezoid rule,
+        # which overestimates ZTD by ~9 mm on the coarse pressure-level z-grid
+        # because refractivity is convex in height.
+        wet_total = 1e-6 * util.cumulative_integral_from_top(wet, self._zs)
+        hydro_total = 1e-6 * util.cumulative_integral_from_top(hydro, self._zs)
         self._hydrostatic_ztd = hydro_total
         self._wet_ztd = wet_total
 
@@ -451,7 +488,7 @@ class WeatherModel(ABC):
             if not Path.exists(Path(path_weather_model)):
                 raise ValueError('Need to save cropped weather model as netcdf')
 
-            with xr.load_dataset(path_weather_model) as ds:
+            with xr.open_dataset(path_weather_model) as ds:
                 try:
                     xmin, xmax = ds.x.min(), ds.x.max()
                     ymin, ymax = ds.y.min(), ds.y.max()
@@ -870,10 +907,7 @@ def checkContainment_raw(
         ]
         weather_model_box = unary_union(translates)
 
-        return weather_model_box.contains(input_box)
-
-    elif weather_model_box.contains(world_box):
-        return True
-
-    else:
-        return False
+    # The question is always the same -- does the cached model cover the request?
+    # The branch above only widens the model box first, to handle a model whose
+    # longitudes run outside [-180, 180].
+    return weather_model_box.contains(input_box)

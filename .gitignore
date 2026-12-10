@@ -26,7 +26,6 @@ test/GUNW/
 dist/
 tools/RAiDER.egg-info/
 tools/bindings/utils/makePoints.c
-gunw_azimuth_test_data/
 test/synthetic_test/*.nc
 test/synthetic_test/weather_files_synth/
 orbits/
@@ -35,3 +34,19 @@ orbits/
 /GUNW*.yaml
 /*.tif
 .coverage*
+
+# Test and run artifacts produced in-tree
+coverage.xml
+hrrr/
+site/
+test/**/weather_files/
+test/**/GMAO/
+test/weather_files/
+test/**/debug.log
+test/**/*.rdr
+test/**/*.hdr
+test/**/*.aux.xml
+test/**/*_ztd.nc
+test/**/*_ztd.csv
+test/**/*_ztd.tiff
+tools/RAiDER/models/*.grb

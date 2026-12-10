@@ -28,14 +28,14 @@ from RAiDER.llreader import AOI, BoundingBox, GeocodedFile, Geocube, RasterRDR, 
 from RAiDER.logger import logger
 from RAiDER.losreader import LOS, Conventional, Zenith
 from RAiDER.models.weatherModel import WeatherModel
-from RAiDER.types import BB
+from RAiDER.types import BB, LookDir
 from RAiDER.utilFcns import rio_extents, rio_profile
 
 
 _BUFFER_SIZE = 0.2  # default buffer size in lat/lon degrees
 
 
-def parse_weather_model(weather_model_name: str, aoi: AOI) -> WeatherModel:
+def parse_weather_model(weather_model_name: str, aoi: AOI, level_type: Optional[str] = None) -> WeatherModel:
     weather_model_name = weather_model_name.upper().replace('-', '')
     try:
         _, Model = get_wm_by_name(weather_model_name)
@@ -48,21 +48,35 @@ def parse_weather_model(weather_model_name: str, aoi: AOI) -> WeatherModel:
     model: WeatherModel = Model()
     model.checkValidBounds(aoi.bounds())
 
+    # Optionally override the default vertical level representation (pressure vs.
+    # model levels). If unspecified, the model's built-in default is used.
+    if level_type is not None:
+        try:
+            model.setLevelType(level_type)
+        except (RuntimeError, NotImplementedError) as e:
+            raise ValueError(
+                f'weather_model_levels="{level_type}" is not valid for model {weather_model_name}: {e}'
+            )
+
     return model
 
 
-def get_los(los_group: LOSGroupUnparsed) -> LOS:
+def get_los(los_group: LOSGroupUnparsed, look_dir: LookDir = 'right') -> LOS:
+    """Build the LOS object for a run.
+
+    look_dir only affects ray tracing; Conventional and Zenith don't use it.
+    """
     if los_group.orbit_file is not None:
         if los_group.ray_trace:
             from RAiDER.losreader import Raytracing
-            los = Raytracing(los_group.orbit_file)
+            los = Raytracing(los_group.orbit_file, look_dir=look_dir)
         else:
             los = Conventional(los_group.orbit_file)
 
     elif los_group.los_file is not None:
         if los_group.ray_trace:
             from RAiDER.losreader import Raytracing
-            los = Raytracing(los_group.los_file, los_group.los_convention)
+            los = Raytracing(los_group.los_file, los_group.los_convention, look_dir=look_dir)
         else:
             los = Conventional(los_group.los_file, los_group.los_convention)
 
@@ -85,6 +99,8 @@ def get_heights(height_group: HeightGroupUnparsed, aoi_group: AOIGroupUnparsed, 
         use_dem_latlon=height_group.use_dem_latlon,
         height_file_rdr=height_group.height_file_rdr,
         height_levels=None,
+        height_datum=height_group.height_datum,
+        dem_height_datum=height_group.dem_height_datum,
     )
 
     if height_group.dem is not None:
@@ -143,7 +159,12 @@ def get_query_region(aoi_group: AOIGroupUnparsed, height_group: HeightGroupUnpar
     # Get bounds from the inputs
     # make sure this is first
     if height_group.use_dem_latlon:
-        query = GeocodedFile(Path(height_group.dem), is_dem=True, cube_spacing_in_m=cube_spacing_in_m)
+        query = GeocodedFile(
+            Path(height_group.dem),
+            is_dem=True,
+            cube_spacing_in_m=cube_spacing_in_m,
+            dem_height_datum=height_group.dem_height_datum,
+        )
 
     elif aoi_group.lat_file is not None or aoi_group.lon_file is not None:
         if aoi_group.lat_file is None or aoi_group.lon_file is None:
@@ -151,11 +172,17 @@ def get_query_region(aoi_group: AOIGroupUnparsed, height_group: HeightGroupUnpar
         query = RasterRDR(
             aoi_group.lat_file, aoi_group.lon_file,
             hgt_file=height_group.height_file_rdr, dem_file=height_group.dem,
-            cube_spacing_in_m=cube_spacing_in_m
+            cube_spacing_in_m=cube_spacing_in_m,
+            dem_height_datum=height_group.dem_height_datum,
         )
 
     elif aoi_group.station_file is not None:
-        query = StationFile(aoi_group.station_file, cube_spacing_in_m=cube_spacing_in_m)
+        query = StationFile(
+            aoi_group.station_file,
+            cube_spacing_in_m=cube_spacing_in_m,
+            height_datum=height_group.height_datum,
+            dem_height_datum=height_group.dem_height_datum,
+        )
 
     elif aoi_group.bounding_box is not None:
         bbox = parse_bbox(aoi_group.bounding_box)
@@ -171,7 +198,12 @@ def get_query_region(aoi_group: AOIGroupUnparsed, height_group: HeightGroupUnpar
             is_dem = True
         else:
             is_dem = False
-        query = GeocodedFile(geocoded_file_path, is_dem=is_dem, cube_spacing_in_m=cube_spacing_in_m)
+        query = GeocodedFile(
+            geocoded_file_path,
+            is_dem=is_dem,
+            cube_spacing_in_m=cube_spacing_in_m,
+            dem_height_datum=height_group.dem_height_datum,
+        )
 
     # untested
     elif aoi_group.geo_cube is not None:

@@ -54,7 +54,7 @@ def get_station_list(
                     if k == 0:
                         names = line.strip().split()
                     else:
-                        stations.append(line.strip().split())
+                        stations.append([line.strip().split()])
             station_data = pd.DataFrame(stations, columns=names)         
     else:
         station_data = get_stats_by_llh(llhBox=bbox)
@@ -69,26 +69,54 @@ def get_station_list(
 
 def get_stats_by_llh(llhBox=None, baseURL=_UNR_URL):
     """
-    Function to pull lat, lon, height, beginning date, end date, and number of solutions for stations inside the bounding box llhBox.
-    llhBox should be a tuple in SNWE format.
+    Pull lat, lon, height for stations inside the bounding box from 
+    both legacy and IGS20 UNR holdings. Prioritizes IGS20 coordinates.
     """
     if llhBox is None:
-        llhBox = [-90, 90, 0, 360]
-    S, N, W, E = llhBox
-    if (W < 0) or (E < 0):
-        raise ValueError('get_stats_by_llh: bounding box must be on lon range [0, 360]')
+        llhBox = [-90, 90, -180, 180]
 
-    stationHoldings = f'{baseURL}NGLStationPages/llh.out'
-    # it's a file like object and works just like a file
+    url_legacy = f'{baseURL}NGLStationPages/llh.out'
+    url_igs20 = f'{baseURL}gps_timeseries/IGS20/llh/llh.out'
+    col_names = ['ID', 'Lat', 'Lon', 'Hgt_m']
 
-    stations = pd.read_csv(stationHoldings, sep=r'\s+', names=['ID', 'Lat', 'Lon', 'Hgt_m'])
+    # Validate the bounding box convention before any network access so bad
+    # input fails fast rather than after downloading the station holdings.
+    W, E = llhBox[2], llhBox[3]
+    if (W > 180.) or (E > 180.):
+        raise ValueError(
+            f"Check input -b:{llhBox} longitudes appear to be in the "
+            "[0, 360] convention. Expected [-180, 180] convention."
+        )
 
-    # convert lons from [0, 360] to [-180, 180]
-    stations['Lon'] = ((stations['Lon'].values + 180) % 360) - 180
+    # 1. Fetch IGS20 list
+    try:
+        stat_igs = pd.read_csv(url_igs20, sep=r'\s+', names=col_names)
+        stat_igs['archive'] = 'igs20'
+    except Exception as e:
+        logger.warning("Failed to fetch IGS20 llh.out: %s", e)
+        stat_igs = pd.DataFrame(columns=col_names + ['archive'])
 
-    stations = filterToBBox(stations, llhBox)
+    # 2. Fetch Legacy list
+    try:
+        stat_leg = pd.read_csv(url_legacy, sep=r'\s+', names=col_names)
+        stat_leg['archive'] = 'legacy'
+    except Exception as e:
+        logger.warning("Failed to fetch legacy llh.out: %s", e)
+        stat_leg = pd.DataFrame(columns=col_names + ['archive'])
 
-    return stations
+    # 3. Merge and prioritize IGS20
+    stats_combined = pd.concat([stat_igs, stat_leg], ignore_index=True)
+    stats_combined = (
+        stats_combined.drop_duplicates(subset=['ID'], keep='first')
+        .reset_index(drop=True)
+    )
+
+    # Convert lons from [-360, 0] to [-180, 180]
+    stats_combined['Lon'] = ((stats_combined['Lon'].values + 180) % 360) - 180
+
+    stats_combined = filterToBBox(stats_combined, llhBox)
+
+    return stats_combined
 
 
 def download_tropo_delays(
@@ -141,27 +169,100 @@ def download_tropo_delays(
     statDF.to_csv(os.path.join(writeDir, f'{gps_repo}{NEW_STATION_FILENAME}_withpaths.csv'))
 
 
-def download_UNR(statID, year, writeDir='.', download=False, baseURL=_UNR_URL):
+def download_UNR(statID, year, writeDir=".", download=False, baseURL=_UNR_URL):
     """
-    Download a zip file containing tropospheric delays for a given station and year.
-    The URL format is http://geodesy.unr.edu/gps_timeseries/trop/<ssss>/<ssss>.<yyyy>.trop.zip
-    Inputs:
-        statID   - 4-character station identifier
-        year     - 4-numeral year
+    Download a zip file containing tropospheric delays for a given
+    station and year, with a fallback to the legacy archive.
+
+    The URL format is:
+        http://geodesy.unr.edu/gps_timeseries/IGS20/trop/<ssss>/
+        <ssss>.<yyyy>.trop.zip
+
+    Parameters
+    ----------
+    statID : str
+        4-character station identifier.
+    year : int or str
+        4-digit year.
+    writeDir : str, optional
+        Directory to write the downloaded file. Defaults to current
+        directory.
+    download : bool, optional
+        If True, download the file. Otherwise, only check if it exists
+        remotely.
+    baseURL : str, optional
+        Base URL for the UNR repository.
+
+    Returns
+    -------
+    dict
+        Dictionary with keys 'ID', 'year', and 'path'.
     """
     if baseURL not in [_UNR_URL]:
-        raise NotImplementedError(f'Data repository {baseURL} has not yet been implemented')
+        raise NotImplementedError(
+            f"Data repository {baseURL} has not yet been implemented"
+        )
 
-    URL = '{0}gps_timeseries/trop/{1}/{1}.{2}.trop.zip'.format(baseURL, statID.upper(), year)
-    logger.debug('Currently checking station %s in %s', statID, year)
+    stat_upper = statID.upper()
+
+    # First attempt: IGS20 framework
+    url_igs20 = (
+        f"{baseURL}gps_timeseries/IGS20/trop/"
+        f"{stat_upper}/{stat_upper}.{year}.trop.zip"
+    )
+
+    # Fallback: Legacy operational framework
+    url_legacy = (
+        f"{baseURL}gps_timeseries/trop/"
+        f"{stat_upper}/{stat_upper}.{year}.trop.zip"
+    )
+
+    logger.debug("Checking station %s in %s", statID, year)
+
     if download:
-        saveLoc = os.path.abspath(os.path.join(writeDir, f'{statID.upper()}.{year}.trop.zip'))
-        filepath = download_url(URL, saveLoc)
-        if filepath == '':
-            raise ValueError('Year or station ID does not exist')
+        filename = f"{stat_upper}.{year}.trop.zip"
+        save_loc = os.path.abspath(os.path.join(writeDir, filename))
+
+        # Try IGS20 first
+        filepath = download_url(url_igs20, save_loc)
+
+        # If IGS20 is missing, try legacy
+        if not filepath:
+            logger.debug(
+                "IGS20 not found for %s in %s. Trying legacy.",
+                statID,
+                year,
+            )
+            filepath = download_url(url_legacy, save_loc)
+
+        # If BOTH fail, just log a warning. Do not raise ValueError.
+        if not filepath:
+            logger.warning(
+                "Skipping %s: Not found in either archive for %s.",
+                statID,
+                year,
+            )
+
     else:
-        filepath = check_url(URL)
-    return {'ID': statID, 'year': year, 'path': filepath}
+        filepath = check_url(url_igs20)
+        if not filepath:
+            logger.debug(
+                "IGS20 not found for %s in %s. Checking legacy.",
+                statID,
+                year,
+            )
+            filepath = check_url(url_legacy)
+            
+        if not filepath:
+            logger.warning(
+                "Skipping %s: Not found in either archive for %s.",
+                statID,
+                year,
+            )
+
+    # If filepath is None/False, the caller's list comprehension will safely
+    # ignore this dictionary because of `if fileurl['path']`
+    return {"ID": statID, "year": year, "path": filepath}
 
 
 def download_url(url, save_path, chunk_size=2048):
@@ -200,13 +301,56 @@ def in_box(lat, lon, llhbox):
     return lat < llhbox[1] and lat > llhbox[0] and lon < llhbox[3] and lon > llhbox[2]
 
 
-def fix_lons(lon):
-    """Fix the given longitudes into the range `[-180, 180]`."""
-    fixed_lon = ((lon + 180) % 360) - 180
-    # Make the positive 180s positive again.
-    if fixed_lon == -180 and lon > 0:
-        fixed_lon *= -1
-    return fixed_lon
+def fix_lons(lon, to360: bool = False):
+    """
+    Convert longitude values between [-180, 180] and [0, 360] conventions.
+
+    Parameters
+    ----------
+    lon : float or array-like
+        Input longitude(s) in degrees.
+    to360 : bool, optional
+        If True, convert from [-180, 180] to [0, 360].
+        If False (default), convert from [0, 360] to [-180, 180].
+
+    Returns
+    -------
+    float or array-like
+        Normalized longitude(s) in the specified range.
+    """
+    if to360:
+        # Input sanity check
+        if lon < -180 or lon > 180:
+            raise ValueError(
+                f"Longitude {lon} outside valid [-180, 180] bounds. "
+                "Check input."
+            )
+
+        # Convert from [-180, 180] → [0, 360]
+        fixed = ((lon + 180) % 360)
+        # Handle the special wrap case: -180 → 0, 180 → 360
+        if lon == -180:
+            fixed = 0
+        elif lon == 180:
+            fixed = 360
+        return fixed
+
+    # Convert from [0, 360] → [-180, 180]
+    # Input sanity check
+    if lon < 0 or lon > 360:
+        raise ValueError(
+            f"Longitude {lon} outside valid [0, 360] bounds. "
+            "Check input."
+        )
+
+    fixed = (lon % 360) - 180
+    # Handle edge cases explicitly: 0 → -180, 360 → 180
+    if lon == 0:
+        fixed = -180
+    elif lon == 360:
+        fixed = 180
+
+    return fixed
 
 
 def get_ID(line):
@@ -227,6 +371,7 @@ def main(inps=None) -> None:
     station_file = inps.station_file
     if (station_file is not None) and not os.path.isfile(station_file):
         raise FileNotFoundError(f'File {station_file} does not exist.')
+
     bounding_box = inps.bounding_box
     gps_repo = inps.gps_repo
     out = inps.out
@@ -243,23 +388,42 @@ def main(inps=None) -> None:
 
     # Setup bounding box
     if bounding_box:
-        bbox, long_cross_zero = parse_bbox(bounding_box)
+        bbox = parse_bbox(bounding_box)
     # If bbox not specified, query stations across the entire globe
     else:
-        bbox = [-90, 90, 0, 360]
-        long_cross_zero = 1
+        bbox = [-90, 90, -180, 180]
 
     # Handle station query
-    stats, statdf = get_stats(bbox, long_cross_zero, out, station_file)
+    stats, statdf = get_stats(bbox, out, station_file)
 
     # iterate over years
     years = list(set([i.year for i in dateList]))
     download_tropo_delays(stats, years, gps_repo=gps_repo, writeDir=out, download=download)
 
     # Combine station data with URL info
-    pathsdf = pd.read_csv(os.path.join(out, f'{gps_repo}{NEW_STATION_FILENAME}_withpaths.csv'))
-    pathsdf = pd.merge(left=pathsdf, right=statdf, how='left', left_on='ID', right_on='ID')
-    pathsdf.to_csv(os.path.join(out, f'{gps_repo}{NEW_STATION_FILENAME}_withpaths.csv'), index=False)
+    paths_file = os.path.join(
+        out, f"{gps_repo}{NEW_STATION_FILENAME}_withpaths.csv"
+    )
+
+    pathsdf = pd.read_csv(paths_file)
+
+    pathsdf = pd.merge(
+        left=pathsdf,
+        right=statdf,
+        how='left',
+        left_on='ID',
+        right_on='ID',
+    )
+
+    # Drop duplicates based on ID, year, and path only
+    pathsdf = pathsdf.drop_duplicates(subset=['ID', 'year', 'path'])
+
+    # sort for consistent ordering
+    pathsdf = pathsdf.sort_values(by=['ID', 'year', 'path'], ascending=True)
+
+    # Write cleaned DataFrame back to file
+    pathsdf.to_csv(paths_file, index=False)
+
     del statdf, pathsdf
 
     # Extract delays for each station
@@ -289,40 +453,19 @@ def parse_bbox(bounding_box):
     else:
         raise Exception('Passing a file with a bounding box not yet supported.')
 
-    long_cross_zero = 1 if bbox[2] * bbox[3] < 0 else 0
-
-    # if necessary, convert negative longitudes to positive
-    if bbox[2] < 0:
-        bbox[2] += 360
-
-    if bbox[3] < 0:
-        bbox[3] += 360
-
-    return bbox, long_cross_zero
+    return bbox
 
 
-def get_stats(bbox, long_cross_zero, out, station_file):
+def get_stats(bbox, out, station_file):
     """Pull the stations needed."""
-    if long_cross_zero == 1:
-        bbox1 = bbox.copy()
-        bbox2 = bbox.copy()
-        bbox1[3] = 360.0
-        bbox2[2] = 0.0
-        stats1, statdata1 = get_station_list(
-            bbox=bbox1, stationFile=station_file, name_appendix='_a', writeStationFile=False
+    if bbox[3] < bbox[2]:
+        raise ValueError(
+            f"Check input -b {bbox}: longitudes appear to be flipped."
         )
-        stats2, statdata2 = get_station_list(
-            bbox=bbox2, stationFile=station_file, name_appendix='_b', writeStationFile=False
-        )
-        stats = stats1 + stats2
-        stats = list(set(stats))
-        frames = [statdata1, statdata2]
-        statdata = pd.concat(frames, ignore_index=True)
-        statdata = statdata.drop_duplicates(subset=['ID'])
-    else:
-        if bbox[3] < bbox[2]:
-            bbox[3] = 360.0
-        stats, statdata = get_station_list(bbox=bbox, stationFile=station_file, writeStationFile=False)
+
+    stats, statdata = get_station_list(bbox=bbox,
+        stationFile=station_file,
+        writeStationFile=False)
 
     statdata.to_csv(NEW_STATION_FILENAME + '.csv', index=False)
     return stats, statdata
@@ -330,37 +473,57 @@ def get_stats(bbox, long_cross_zero, out, station_file):
 
 def filterToBBox(stations, llhBox):
     """
-    Filter a dataframe by lat/lon.
-    *NOTE: llhBox longitude format should be [0, 360].
+    Filter a DataFrame of stations by latitude and longitude.
 
-    Args:
-        stations: DataFrame     - a pandas dataframe with "Lat" and "Lon" columns
-        llhBox: list of float   - 4-element list: [S, N, W, E]
+    Notes
+    -----
+    The `llhBox` and `stations` longitude format should be in [-180, 180].
 
-    Returns:
-        a Pandas Dataframe with stations removed that are not inside llhBox
+    Parameters
+    ----------
+    stations : pandas.DataFrame
+        DataFrame containing "Lat" and "Lon" (or similar) columns.
+    llhBox : list[float]
+        Four-element list defining [S, N, W, E] bounding box.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Subset of stations within the specified bounding box.
     """
     S, N, W, E = llhBox
-    if (W < 0) or (E < 0):
-        raise ValueError('llhBox longitude format should 0-360')
 
-    # For a user-provided file, need to check the column names
+    if (W > 180.) or (E > 180.):
+        raise ValueError(
+            f"Check input -b:{llhBox} longitudes appear to be in the "
+            "[0, 360] convention. Expected [-180, 180] convention."
+        )
+
+    # For a user-provided file, check possible column names
     keys = stations.columns
-    lat_keys = ['lat', 'latitude', 'Lat', 'Latitude']
-    lon_keys = ['lon', 'longitude', 'Lon', 'Longitude']
+    lat_keys = ["lat", "latitude", "Lat", "Latitude"]
+    lon_keys = ["lon", "longitude", "Lon", "Longitude"]
+
     index = None
     for k, key in enumerate(lat_keys):
         if key in list(keys):
             index = k
             break
+
     if index is None:
-        raise KeyError('filterToBBox: No valid column names found for latitude and longitude')
-    lon_key = lon_keys[k]
-    lat_key = lat_keys[k]
+        raise KeyError(
+            "filterToBBox: No valid column names found for latitude "
+            "and longitude."
+        )
 
-    if stations[lon_key].min() < 0:
-        # convert lon format to -180 to 180
-        W, E = (((D + 180) % 360) - 180 for D in [W, E])
+    lon_key = lon_keys[index]
+    lat_key = lat_keys[index]
 
-    mask = (stations[lat_key] > S) & (stations[lat_key] < N) & (stations[lon_key] < E) & (stations[lon_key] > W)
+    mask = (
+        (stations[lat_key] > S)
+        & (stations[lat_key] < N)
+        & (stations[lon_key] < E)
+        & (stations[lon_key] > W)
+    )
+
     return stations[mask]

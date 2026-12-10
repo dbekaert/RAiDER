@@ -15,6 +15,7 @@ import warnings
 
 import matplotlib as mpl
 import numpy as np
+from pathlib import Path
 import pandas as pd
 import rasterio
 from matplotlib import pyplot as plt
@@ -491,12 +492,12 @@ def load_gridfile(fname, unit):
     """Function to load gridded-arrays saved from previous runs."""
     try:
         with rasterio.open(fname) as src:
+            # Read data array
             grid_array = src.read(1).astype(float)
+            # Read metadata variables needed for plotting
+            metadata_dict = src.tags()
     except TypeError:
         raise ValueError('fname is not a valid file')
-
-    # Read metadata variables needed for plotting
-    metadata_dict = src.tags()
 
     # Initiate no-data array to mask data
     nodat_arr = [0, np.nan, np.inf]
@@ -508,7 +509,6 @@ def load_gridfile(fname, unit):
     grid_array = np.ma.filled(grid_array, np.nan)
 
     # Make plotting command a global variable
-    print('metadata_dict', metadata_dict)
     gridfile_type = metadata_dict['gridfile_type']
     globals()[gridfile_type] = True
 
@@ -1449,7 +1449,7 @@ class RaiderStats:
             if self.seasonalinterval[0] < self.seasonalinterval[1]:
                 # non leap-year
                 filtered_self = self.df[
-                    (not self.df['Date'].dt.is_leap_year)
+                    (~self.df['Date'].dt.is_leap_year)
                     & (self.df['Date'].dt.dayofyear >= self.seasonalinterval[0])
                     & (self.df['Date'].dt.dayofyear <= self.seasonalinterval[-1])
                 ]
@@ -1466,7 +1466,7 @@ class RaiderStats:
             if self.seasonalinterval[0] > self.seasonalinterval[1]:
                 # non leap-year
                 filtered_self = self.df[
-                    (not self.df['Date'].dt.is_leap_year)
+                    (~self.df['Date'].dt.is_leap_year)
                     & (self.df['Date'].dt.dayofyear >= self.seasonalinterval[-1])
                     & (self.df['Date'].dt.dayofyear <= self.seasonalinterval[0])
                 ]
@@ -1600,8 +1600,24 @@ class RaiderStats:
 
         if self.grid_delay_mean:
             # Take mean of station-wise means per gridcell
-            unique_points = self.df.groupby(['ID', 'Lon', 'Lat', 'gridnode'], as_index=False)[self.col_name].mean()
-            unique_points = unique_points.groupby(['gridnode'])[self.col_name].mean()
+            if not Path(self.fname).name.endswith('WM_variance.csv'):
+                unique_points = (
+                    self.df.groupby(
+                        ['ID', 'Lon', 'Lat', 'gridnode'], as_index=False
+                    )[self.col_name]
+                    .mean()
+                )
+                unique_points = (
+                    unique_points.groupby(['gridnode'])[self.col_name]
+                    .mean()
+                )
+            else:
+                unique_points = (
+                    self.df.groupby(['gridnode'])[
+                        self.col_name
+                    ].mean()
+                )
+                unique_points.index.name = 'gridnode'
             unique_points.dropna(how='any', inplace=True)
             self.grid_delay_mean = (
                 np.array(
@@ -1633,8 +1649,24 @@ class RaiderStats:
 
         if self.grid_delay_median:
             # Take mean of station-wise medians per gridcell
-            unique_points = self.df.groupby(['ID', 'Lon', 'Lat', 'gridnode'], as_index=False)[self.col_name].median()
-            unique_points = unique_points.groupby(['gridnode'])[self.col_name].mean()
+            if not Path(self.fname).name.endswith('WM_variance.csv'):
+                unique_points = (
+                    self.df.groupby(
+                        ['ID', 'Lon', 'Lat', 'gridnode'], as_index=False
+                    )[self.col_name]
+                    .median()
+                )
+                unique_points = (
+                    unique_points.groupby(['gridnode'])[self.col_name]
+                    .mean()
+                )
+            else:
+                unique_points = (
+                    self.df.groupby(['gridnode'])[
+                        self.col_name
+                    ].median()
+                )
+                unique_points.index.name = 'gridnode'
             unique_points.dropna(how='any', inplace=True)
             self.grid_delay_median = (
                 np.array(
@@ -1666,8 +1698,24 @@ class RaiderStats:
 
         if self.grid_delay_stdev:
             # Take mean of station-wise stdev per gridcell
-            unique_points = self.df.groupby(['ID', 'Lon', 'Lat', 'gridnode'], as_index=False)[self.col_name].std()
-            unique_points = unique_points.groupby(['gridnode'])[self.col_name].mean()
+            if not Path(self.fname).name.endswith('WM_variance.csv'):
+                unique_points = (
+                    self.df.groupby(
+                        ['ID', 'Lon', 'Lat', 'gridnode'], as_index=False
+                    )[self.col_name]
+                    .std()
+                )
+                unique_points = (
+                    unique_points.groupby(['gridnode'])[self.col_name]
+                    .mean()
+                )
+            else:
+                unique_points = (
+                    self.df.groupby(['gridnode'])[
+                        self.col_name
+                    ].std()
+                )
+                unique_points.index.name = 'gridnode'
             unique_points.dropna(how='any', inplace=True)
             self.grid_delay_stdev = (
                 np.array(

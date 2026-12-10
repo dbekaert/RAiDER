@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 from collections.abc import Sequence
+from contextlib import ExitStack
 from pathlib import Path
 from textwrap import dedent
 from typing import Any, Optional, cast
@@ -126,7 +127,11 @@ def read_run_config_file(path: Path) -> RunConfig:
 
     return RunConfig(
         look_dir=yaml_data['look_dir'].lower(),
-        weather_model=parse_weather_model(yaml_data['weather_model'], aoi_group.aoi),
+        weather_model=parse_weather_model(
+            yaml_data['weather_model'],
+            aoi_group.aoi,
+            level_type=yaml_data.get('weather_model_levels'),
+        ),
         date_group=parse_dates(DateGroupUnparsed(**yaml_data['date_group'])),
         time_group=TimeGroup(**yaml_data['time_group']),
         aoi_group=aoi_group,
@@ -136,7 +141,7 @@ def read_run_config_file(path: Path) -> RunConfig:
             runtime_group=runtime_group,
         ),
         los_group=LOSGroup(
-            los=get_los(LOSGroupUnparsed(**yaml_data['los_group'])),
+            los=get_los(LOSGroupUnparsed(**yaml_data['los_group']), look_dir=yaml_data['look_dir'].lower()),
             **yaml_data['los_group']
         ),
         runtime_group=runtime_group,
@@ -154,6 +159,33 @@ def drop_nans(d: dict[str, Any]) -> dict[str, Any]:
                 if d[key][k] is None:
                     del d[key][k]
     return d
+
+
+def collect_batch_times(
+    date_list: Sequence[dt.datetime],
+    interp_method: Optional[TimeInterpolationMethod],
+    model_step_hours: Optional[float],
+) -> list[dt.datetime]:
+    """Expand a list of acquisition times into every weather-model time needed.
+
+    Time interpolation makes each acquisition depend on more than one model
+    time, so the batch downloader has to know about all of them up front. The
+    result is deduplicated but keeps its original order, so the CDS request is
+    built from each distinct datetime exactly once.
+    """
+    from RAiDER.utilFcns import get_nearest_wmtimes
+
+    step = model_step_hours if model_step_hours is not None else 6
+    all_times: list[dt.datetime] = []
+    for t in date_list:
+        if interp_method == 'center_time':
+            all_times.extend(get_nearest_wmtimes(t, step))
+        elif interp_method == 'azimuth_time_grid':
+            all_times.extend(get_times_for_azimuth_interpolation(t, step))
+        else:
+            all_times.append(t)
+
+    return list(dict.fromkeys(all_times))  # deduplicate, preserve order
 
 
 def calcDelays(iargs: Optional[Sequence[str]]=None) -> list[Path]:
@@ -267,7 +299,27 @@ def calcDelays(iargs: Optional[Sequence[str]]=None) -> list[Path]:
 
     model.set_latlon_bounds(wm_bounds, output_spacing=aoi.get_output_spacing())
 
+    # Batch pre-download for CDS-backed models (ERA5, ERA5T): collect all
+    # datetimes across the full date_list and issue a single API request.
+    if hasattr(model, 'batch_fetch'):
+        # The batch is only an optimization: anything it fails to fetch is downloaded
+        # per-date below, with the usual per-date error handling. A failure here must
+        # not abort the run and lose every good date in the stack.
+        try:
+            RAiDER.processWM.batch_download_weather_model(
+                model,
+                collect_batch_times(
+                    run_config.date_group.date_list,
+                    run_config.time_group.interpolate_time,
+                    model.dtime(),
+                ),
+                wm_bounds,
+            )
+        except Exception:
+            logger.warning('Batch pre-download failed; falling back to per-date downloads.', exc_info=True)
+
     wet_paths: list[Path] = []
+    failed_times: list[dt.datetime] = []
     t: dt.datetime
     w: str
     f: str
@@ -303,6 +355,9 @@ def calcDelays(iargs: Optional[Sequence[str]]=None) -> list[Path]:
                 'Only none, center_time, and azimuth_time_grid are accepted values for interp_method.'
             )
         wfiles: list[Path] = []
+        # Set when a model time this date cannot do without is outside the model's
+        # valid range, so the date is abandoned rather than the whole run.
+        date_failed = False
         for tt in times:
             try:
                 wfile = RAiDER.processWM.prepareWeatherModel(
@@ -315,9 +370,14 @@ def calcDelays(iargs: Optional[Sequence[str]]=None) -> list[Path]:
 
             except TryToKeepGoingError:
                 if interp_method in ('azimuth_time_grid', 'none'):
-                    raise DatetimeFailed(model.Model(), tt)
-                else:
-                    continue
+                    # 'none' has only this one model time, and the azimuth grid needs
+                    # every one of its times, so the date cannot be computed. Skip it;
+                    # the remaining times would only be downloaded for nothing.
+                    logger.error('%s; skipping %s.', DatetimeFailed(model.Model(), tt), t)
+                    date_failed = True
+                    break
+                # center_time can fall back to the nearest model time that is available
+                continue
 
             # log when something else happens and then continue with the next time
             except Exception as e:
@@ -329,17 +389,28 @@ def calcDelays(iargs: Optional[Sequence[str]]=None) -> list[Path]:
                 logger.error(f'Downloading and/or preparation of {model._Name} failed.')
                 continue
 
+        # Recorded before the download-only exit, so a download-only run in which
+        # every date is out of range still raises below instead of exiting 0.
+        if date_failed:
+            failed_times.append(t)
+            continue
+
         # dont process the delays for download only
         if dl_only:
             continue
 
         if len(wfiles) == 0:
-            logger.error('No weather model data was successfully processed.')
-            raise NoWeatherModelData('Weather model processing failed for all times')
-        
+            # A single bad date should not abort a multi-date run, so record the
+            # failure and move on. If *every* date fails the run still raises,
+            # after the loop, rather than exiting successfully with no output.
+            logger.error('No weather model data was successfully processed for %s.', t)
+            failed_times.append(t)
+            continue
+
         # Get the weather model file
         weather_model_file = getWeatherFile(wfiles, times, t, model._Name, interp_method)
         if weather_model_file is None:
+            failed_times.append(t)
             continue
 
         # Now process the delays
@@ -355,6 +426,7 @@ def calcDelays(iargs: Optional[Sequence[str]]=None) -> list[Path]:
             )
         except RuntimeError:
             logger.exception('Datetime %s failed', t)
+            failed_times.append(t)
             continue
 
         # Different options depending on the inputs
@@ -398,6 +470,11 @@ def calcDelays(iargs: Optional[Sequence[str]]=None) -> list[Path]:
                 writeDelays(aoi, wet_delay, hydro_delay, out_path, hydro_path, outformat=run_config.runtime_group.raster_format)
 
         wet_paths.append(out_path)
+
+    if failed_times and len(failed_times) == len(run_config.date_group.date_list):
+        raise NoWeatherModelData(
+            f'Weather model processing failed for all {len(failed_times)} requested times'
+        )
 
     return wet_paths
 
@@ -457,7 +534,12 @@ def downloadGNSS() -> None:
         dest='bounding_box',
         type=str,
         default=None,
-        help="Provide either valid shapefile or Lat/Lon Bounding SNWE. -- Example : '19 20 -99.5 -98.5'",
+        help=(
+            "Provide either valid shapefile or Lat/Lon Bounding SNWE. "
+            "If passing SNWE, input must be in 0-centered latitude "
+            "convention (i.e. -180/180). "
+            "Example: '19 20 -99.5 -98.5'"
+        ),
     )
     area.add_argument(
         '--gpsrepo',
@@ -566,6 +648,19 @@ def calcDelaysGUNW(iargs: Optional[list[str]] = None) -> Optional[xr.Dataset]:
     )
 
     p.add_argument(
+        '-l',
+        '--model-levels',
+        default=None,
+        choices=['ml', 'model', 'pl', 'pressure'],
+        help=(
+            'Vertical level representation used by the weather model: model/native '
+            "levels ('ml'/'model') or pressure levels ('pl'/'pressure'). If not "
+            "specified, the model's built-in default is used. Note that not every "
+            'model supports every level type.'
+        ),
+    )
+
+    p.add_argument(
         '-interp',
         '--interpolate-time',
         default='azimuth_time_grid',
@@ -621,7 +716,7 @@ def calcDelaysGUNW(iargs: Optional[list[str]] = None) -> Optional[xr.Dataset]:
         )
         if args.file is None:
             raise ValueError(
-                'GUNW product file could not be found at' f's3://{args.bucket}/{args.input_bucket_prefix}'
+                'GUNW product file could not be found at ' f's3://{args.bucket}/{args.input_bucket_prefix}'
             )
         if args.weather_model == 'HRRR' and args.interpolate_time == 'azimuth_time_grid':
             gunw_id = args.file.name.replace('.nc', '')
@@ -645,7 +740,7 @@ def calcDelaysGUNW(iargs: Optional[list[str]] = None) -> Optional[xr.Dataset]:
         )
         if json_file_path is None:
             raise ValueError(
-                'GUNW metadata file could not be found at' f's3://{args.bucket}/{args.input_bucket_prefix}'
+                'GUNW metadata file could not be found at ' f's3://{args.bucket}/{args.input_bucket_prefix}'
             )
         with json_file_path.open() as f:
             json_data = json.load(f)
@@ -657,7 +752,7 @@ def calcDelaysGUNW(iargs: Optional[list[str]] = None) -> Optional[xr.Dataset]:
         browse_file_path = aws.get_s3_file(args.bucket, args.input_bucket_prefix, '.png')
         if browse_file_path is None:
             raise ValueError(
-                'GUNW browse image could not be found at' f's3://{args.bucket}/{args.input_bucket_prefix}'
+                'GUNW browse image could not be found at ' f's3://{args.bucket}/{args.input_bucket_prefix}'
             )
 
     args = cast(CalcDelaysArgs, args)
@@ -669,7 +764,14 @@ def calcDelaysGUNW(iargs: Optional[list[str]] = None) -> Optional[xr.Dataset]:
     # return a list with the path to cube for each date
     cube_filenames = calcDelays([str(path_cfg)])
 
-    assert len(cube_filenames) == 2, 'Incorrect number of delay files written.'
+    # calcDelays now skips a date it cannot compute rather than raising, so one
+    # missing reference or secondary cube has to be caught here. An assert would
+    # vanish under `python -O`, and tropo_gunw_slc cannot pair a lone cube.
+    if len(cube_filenames) != 2:
+        raise NoWeatherModelData(
+            f'Expected delay cubes for both the reference and secondary dates, but {len(cube_filenames)} '
+            'were written; see the log above for the date that failed.'
+        )
 
     # calculate the interferometric phase and write it out
     ds = RAiDER.aria.calcGUNW.tropo_gunw_slc(
@@ -695,12 +797,20 @@ def combineZTDFiles() -> None:
     args: RAiDERCombineArgs = p.parse_args(namespace=RAiDERCombineArgs())
     if args.verbose:
         print(f"RAiDER file: {args.raider_file}")
+        print(f"RAiDER folder: {args.raider_folder}")
         print(f"GNSS folder: {args.gnss_folder}")
         print(f"GNSS file: {args.gnss_file}")
         print(f"Column name: {args.column_name}")
         print(f"Raider column name: {args.raider_column_name}")
         print(f"Output name: {args.out_name}")
         print(f"Local time: {args.local_time}")
+        print(f"Observation error threshold: {args.obs_errlimit}")
+        print(f"Nan for negative σ_wm² values: {args.allow_nan_for_negative}")
+        print(f"Min% timespan overlap to keep station: {args.min_pct_days}")
+        print(
+            "Subset in time by specified earliest to latest "
+            f"YYYY-MM-DD dates: {args.timeinterval}"
+        )
 
     if not args.raider_file.exists():
         combineDelayFiles(args.raider_file, loc=args.raider_folder)
@@ -710,7 +820,8 @@ def combineZTDFiles() -> None:
 
     if not args.gnss_file.exists():
         combineDelayFiles(
-            args.gnss_file, loc=args.gnss_folder, source='GNSS', ref=args.raider_file, col_name=args.column_name
+            args.gnss_file, loc=args.gnss_folder, source='GNSS',
+            ref=args.raider_file, col_name=args.column_name
         )
 
     main(
@@ -720,6 +831,10 @@ def combineZTDFiles() -> None:
         raider_delay=args.raider_column_name,
         out_path=args.out_name,
         local_time=args.local_time,
+        obs_errlimit=args.obs_errlimit,
+        allow_nan_for_negative=args.allow_nan_for_negative,
+        min_pct_days=args.min_pct_days,
+        timeinterval=args.timeinterval,
     )
 
 
@@ -793,83 +908,88 @@ def combine_weather_files(wfiles: list[Path], time: dt.datetime, model: str, int
     """Interpolate downloaded weather files and save to a single file."""
     STYLE = {'center_time': '_timeInterp_', 'azimuth_time_grid': '_timeInterpAziGrid_'}
 
-    # read the individual datetime datasets
-    datasets = [xr.open_dataset(f) for f in wfiles]
+    # Use ExitStack to ensure invalid files are handled cleanly
+    with ExitStack() as stack:
+        # read the individual datetime datasets
+        datasets = [stack.enter_context(xr.open_dataset(f)) for f in wfiles]
 
-    # Pull the datetimes from the datasets
-    times: list[dt.datetime] = []
-    for ds in datasets:
-        times.append(dt.datetime.strptime(ds.attrs['datetime'], '%Y_%m_%dT%H_%M_%S'))
+        # Pull the datetimes from the datasets
+        times: list[dt.datetime] = []
+        for ds in datasets:
+            times.append(dt.datetime.strptime(ds.attrs['datetime'], '%Y_%m_%dT%H_%M_%S'))
 
-    if len(times) == 0:
-        raise NoWeatherModelData()
+        if len(times) == 0:
+            raise NoWeatherModelData()
 
-    # calculate relative weights of each dataset
-    if interp_method == 'center_time':
-        wgts = get_weights_time_interp(times, time)
-    elif interp_method == 'azimuth_time_grid':
-        time_grid = get_time_grid_for_aztime_interp(datasets, time, model)
-        wgts = get_inverse_weights_for_dates(time_grid, times)
-    else:  # interp_method == 'none'
-        raise ValueError('Interpolating weather files is not available with interpolation method "none"')
+        # calculate relative weights of each dataset
+        if interp_method == 'center_time':
+            wgts = get_weights_time_interp(times, time)
+        elif interp_method == 'azimuth_time_grid':
+            time_grid = get_time_grid_for_aztime_interp(datasets, time, model)
+            wgts = get_inverse_weights_for_dates(time_grid, times)
+        else:  # interp_method == 'none'
+            raise ValueError('Interpolating weather files is not available with interpolation method "none"')
 
-    # combine datasets
-    ds_out = datasets[0]
-    for var in ['wet', 'hydro', 'wet_total', 'hydro_total']:
-        ds_out[var] = sum([wgt * ds[var] for (wgt, ds) in zip(wgts, datasets)])
-    ds_out.attrs['Date1'] = 0
-    ds_out.attrs['Date2'] = 0
+        # combine datasets
+        ds_out = datasets[0].copy(deep=False)
+        for var in ['wet', 'hydro', 'wet_total', 'hydro_total']:
+            ds_out[var] = sum([wgt * ds[var] for (wgt, ds) in zip(wgts, datasets)])
+        ds_out.attrs['Date1'] = 0
+        ds_out.attrs['Date2'] = 0
 
-    # Give the weighted combination a new file name
-    weather_model_file = wfiles[0].parent / (
-        wfiles[0].name.split('_')[0]
-        + '_'
-        + time.strftime('%Y_%m_%dT%H_%M_%S')
-        + STYLE[interp_method]
-        + '_'.join(wfiles[0].name.split('_')[-4:])
-    )
+        # Give the weighted combination a new file name
+        weather_model_file = wfiles[0].parent / (
+            wfiles[0].name.split('_')[0]
+            + '_'
+            + time.strftime('%Y_%m_%dT%H_%M_%S')
+            + STYLE[interp_method]
+            + '_'.join(wfiles[0].name.split('_')[-4:])
+        )
 
-    # write the combined results to disk
-    ds_out.to_netcdf(weather_model_file)
+        # write the combined results to disk (must happen before closing datasets)
+        ds_out.to_netcdf(weather_model_file)
 
     return weather_model_file
 
 
 def combine_files_using_azimuth_time(wfiles, time: dt.datetime, times: list[dt.datetime]):
     """Combine files using azimuth time interpolation."""
-    # read the individual datetime datasets
-    datasets = [xr.open_dataset(f) for f in wfiles]
 
-    # Pull the datetimes from the datasets
-    times: list[dt.datetime] = []
-    for ds in datasets:
-        times.append(dt.datetime.strptime(ds.attrs['datetime'], '%Y_%m_%dT%H_%M_%S'))
+    # Use ExitStack to ensure invalid files are handled cleanly
+    with ExitStack() as stack:
+        # read the individual datetime datasets
+        datasets = [stack.enter_context(xr.open_dataset(f)) for f in wfiles]
 
-    model = datasets[0].attrs['model_name']
+        # Pull the datetimes from the datasets
+        times: list[dt.datetime] = []
+        for ds in datasets:
+            times.append(dt.datetime.strptime(ds.attrs['datetime'], '%Y_%m_%dT%H_%M_%S'))
 
-    time_grid = get_time_grid_for_aztime_interp(datasets, times, time, model)
+        model = datasets[0].attrs['model_name']
 
-    wgts = get_inverse_weights_for_dates(time_grid, times)
+        time_grid = get_time_grid_for_aztime_interp(datasets, times, time, model)
 
-    # combine datasets
-    ds_out = datasets[0]
-    for var in ['wet', 'hydro', 'wet_total', 'hydro_total']:
-        ds_out[var] = sum([wgt * ds[var] for (wgt, ds) in zip(wgts, datasets)])
-    ds_out.attrs['Date1'] = 0
-    ds_out.attrs['Date2'] = 0
+        wgts = get_inverse_weights_for_dates(time_grid, times)
 
-    # Give the weighted combination a new file name
-    weather_model_file = os.path.join(
-        os.path.dirname(wfiles[0]),
-        os.path.basename(wfiles[0]).split('_')[0]
-        + '_'
-        + time.strftime('%Y_%m_%dT%H_%M_%S')
-        + '_timeInterpAziGrid_'
-        + '_'.join(wfiles[0].split('_')[-4:]),
-    )
+        # combine datasets
+        ds_out = datasets[0].copy(deep=False)
+        for var in ['wet', 'hydro', 'wet_total', 'hydro_total']:
+            ds_out[var] = sum([wgt * ds[var] for (wgt, ds) in zip(wgts, datasets)])
+        ds_out.attrs['Date1'] = 0
+        ds_out.attrs['Date2'] = 0
 
-    # write the combined results to disk
-    ds_out.to_netcdf(weather_model_file)
+        # Give the weighted combination a new file name
+        weather_model_file = os.path.join(
+            os.path.dirname(wfiles[0]),
+            os.path.basename(wfiles[0]).split('_')[0]
+            + '_'
+            + time.strftime('%Y_%m_%dT%H_%M_%S')
+            + '_timeInterpAziGrid_'
+            + '_'.join(wfiles[0].split('_')[-4:]),
+        )
+
+        # write the combined results to disk (must happen before closing datasets)
+        ds_out.to_netcdf(weather_model_file)
 
     return weather_model_file
 

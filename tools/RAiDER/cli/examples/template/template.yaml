@@ -31,6 +31,15 @@ look_dir: right
 ## for more details and information on licensing
 weather_model:
 
+## OPTIONAL: Vertical level representation used by the weather model.
+## FORMATS: string, one of 'ml'/'model' (model/native levels) or 'pl'/'pressure' (pressure levels)
+## If left blank, each model's built-in default is used (model levels for the
+## ECMWF family, GMAO, MERRA-2, NCMR; native levels for HRRR).
+## NOTE: Not every model supports every level type. The ECMWF family
+## (ERA-5, ERA-5T, HRES) supports both; HRRR supports only native/model levels;
+## GMAO, MERRA-2, and NCMR support only model levels.
+weather_model_levels:
+
 
 ########## 2. Date
 ## REQUIRED: TRUE
@@ -94,6 +103,20 @@ height_group:
   use_dem_latlon: False
   height_file_rdr:
   height_levels:
+
+  ## Datum of the heights supplied for the query points -- i.e. a station
+  ## file's Hgt_m column. Either 'ellipsoidal' or 'geoid'.
+  ## 'ellipsoidal' (default): heights above the WGS84 ellipsoid, which is what
+  ##   GNSS positions (UNR MAGNET, IGS20) and ISCE geometry rasters carry.
+  ## 'geoid': heights above the geoid / mean sea level.
+  ## Ignored if the station file has an Hgt_datum column, which takes precedence.
+  height_datum: ellipsoidal
+
+  ## Datum of the DEM, whether downloaded by RAiDER or supplied above via 'dem'.
+  ## 'geoid' (default): the native datum of GLO-30 and SRTM, and of anything
+  ##   RAiDER downloads itself.
+  ## 'ellipsoidal': for a custom DEM already referenced to the WGS84 ellipsoid.
+  dem_height_datum: geoid
 
 
 ########## 6. Line-of-sight or zenith calculations
