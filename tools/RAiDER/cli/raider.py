@@ -355,6 +355,9 @@ def calcDelays(iargs: Optional[Sequence[str]]=None) -> list[Path]:
                 'Only none, center_time, and azimuth_time_grid are accepted values for interp_method.'
             )
         wfiles: list[Path] = []
+        # Set when a model time this date cannot do without is outside the model's
+        # valid range, so the date is abandoned rather than the whole run.
+        date_failed = False
         for tt in times:
             try:
                 wfile = RAiDER.processWM.prepareWeatherModel(
@@ -367,9 +370,14 @@ def calcDelays(iargs: Optional[Sequence[str]]=None) -> list[Path]:
 
             except TryToKeepGoingError:
                 if interp_method in ('azimuth_time_grid', 'none'):
-                    raise DatetimeFailed(model.Model(), tt)
-                else:
-                    continue
+                    # 'none' has only this one model time, and the azimuth grid needs
+                    # every one of its times, so the date cannot be computed. Skip it;
+                    # the remaining times would only be downloaded for nothing.
+                    logger.error('%s; skipping %s.', DatetimeFailed(model.Model(), tt), t)
+                    date_failed = True
+                    break
+                # center_time can fall back to the nearest model time that is available
+                continue
 
             # log when something else happens and then continue with the next time
             except Exception as e:
@@ -380,6 +388,12 @@ def calcDelays(iargs: Optional[Sequence[str]]=None) -> list[Path]:
                 logger.error(f'Weather model files are: {wfiles}')
                 logger.error(f'Downloading and/or preparation of {model._Name} failed.')
                 continue
+
+        # Recorded before the download-only exit, so a download-only run in which
+        # every date is out of range still raises below instead of exiting 0.
+        if date_failed:
+            failed_times.append(t)
+            continue
 
         # dont process the delays for download only
         if dl_only:
@@ -750,7 +764,14 @@ def calcDelaysGUNW(iargs: Optional[list[str]] = None) -> Optional[xr.Dataset]:
     # return a list with the path to cube for each date
     cube_filenames = calcDelays([str(path_cfg)])
 
-    assert len(cube_filenames) == 2, 'Incorrect number of delay files written.'
+    # calcDelays now skips a date it cannot compute rather than raising, so one
+    # missing reference or secondary cube has to be caught here. An assert would
+    # vanish under `python -O`, and tropo_gunw_slc cannot pair a lone cube.
+    if len(cube_filenames) != 2:
+        raise NoWeatherModelData(
+            f'Expected delay cubes for both the reference and secondary dates, but {len(cube_filenames)} '
+            'were written; see the log above for the date that failed.'
+        )
 
     # calculate the interferometric phase and write it out
     ds = RAiDER.aria.calcGUNW.tropo_gunw_slc(

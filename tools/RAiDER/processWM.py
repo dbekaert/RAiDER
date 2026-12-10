@@ -158,7 +158,8 @@ def batch_download_weather_model(
         # fetch() is what normally screens the datetime; the batch path does not go
         # through it, so a date inside the model's availability lag would otherwise be
         # put into the request. prepareWeatherModel raises TryToKeepGoingError for this
-        # date later, which skips only that date instead of the whole stack.
+        # time later, and calcDelays then skips the date (or, with center_time
+        # interpolation, falls back to its other model time) instead of the whole stack.
         try:
             weather_model.checkTime(t)
         except DatetimeOutsideRange:

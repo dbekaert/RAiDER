@@ -822,12 +822,12 @@ class TestCalcDelaysFailedTimes:
     """
 
     @staticmethod
-    def _run_config(tmp_path: Path) -> Path:
+    def _run_config(tmp_path: Path, interpolate_time: str = 'none', time: str = '00:00:00') -> Path:
         from RAiDER.utilFcns import write_yaml
 
         grp = {
             'date_group': {'date_start': '20200101', 'date_end': '20200102'},
-            'time_group': {'time': '00:00:00', 'interpolate_time': 'none'},
+            'time_group': {'time': time, 'interpolate_time': interpolate_time},
             'weather_model': 'ERA5',
             'aoi_group': {'bounding_box': [49.0, 50.0, 9.0, 10.0]},
             'runtime_group': {
@@ -886,3 +886,79 @@ class TestCalcDelaysFailedTimes:
             out = calcDelays([str(cfg)])
 
         assert len(out) == 2
+
+
+# ---------------------------------------------------------------------------
+# calcDelays: a date outside the model's valid range skips only that date
+# ---------------------------------------------------------------------------
+
+class TestCalcDelaysOutOfRangeDate:
+    """prepareWeatherModel turns DatetimeOutsideRange into TryToKeepGoingError.
+
+    With 'none' or 'azimuth_time_grid' interpolation calcDelays used to re-raise it
+    as DatetimeFailed, uncaught, so one date inside the model's availability lag
+    (the newest date of a stack, typically) aborted the whole run and discarded
+    every good date. It now skips that date and carries on; only a run in which
+    every date fails raises.
+    """
+
+    DAY1 = dt.datetime(2020, 1, 1)
+
+    @staticmethod
+    def _run(cfg: Path, wm_file: Path, out_of_range):
+        """Run calcDelays with every model time in ``out_of_range`` unavailable."""
+        import RAiDER.delay
+        from RAiDER.cli.raider import calcDelays
+        from RAiDER.models.customExceptions import TryToKeepGoingError
+
+        requested: list[dt.datetime] = []
+
+        def fake_prepare(model, tt, bounds, **kwargs):
+            requested.append(tt.replace(tzinfo=None))
+            if out_of_range(tt.replace(tzinfo=None)):
+                raise TryToKeepGoingError
+            return str(wm_file)
+
+        with patch.object(RAiDER.processWM, 'batch_download_weather_model'), \
+             patch.object(RAiDER.processWM, 'prepareWeatherModel', fake_prepare), \
+             patch('RAiDER.cli.raider.getWeatherFile', return_value=wm_file), \
+             patch.object(RAiDER.delay, 'tropo_delay', return_value=(xr.Dataset(), xr.Dataset())):
+            out = calcDelays([str(cfg)])
+        return out, requested
+
+    @pytest.mark.parametrize('interp', ['none', 'azimuth_time_grid'])
+    def test_out_of_range_date_is_skipped_not_fatal(self, tmp_path: Path, interp: str) -> None:
+        wm_file = tmp_path / 'wm.nc'
+        wm_file.touch()
+        cfg = TestCalcDelaysFailedTimes._run_config(tmp_path, interpolate_time=interp)
+
+        # Cut at noon, not midnight: the azimuth grid for 2020-01-02 00:00 also needs
+        # 2020-01-01 23:00, which must stay available.
+        cutoff = self.DAY1 + dt.timedelta(hours=12)
+        out, requested = self._run(cfg, wm_file, lambda tt: tt <= cutoff)
+
+        assert len(out) == 1, 'the in-range date must still produce output'
+        # The date is abandoned at its first unavailable model time; its other
+        # times are not requested.
+        assert sum(tt <= cutoff for tt in requested) == 1
+
+    def test_center_time_falls_back_to_the_other_model_time(self, tmp_path: Path) -> None:
+        wm_file = tmp_path / 'wm.nc'
+        wm_file.touch()
+        # ERA-5 is hourly, so 03:30 sits between the 03:00 and 04:00 model times.
+        cfg = TestCalcDelaysFailedTimes._run_config(tmp_path, interpolate_time='center_time', time='03:30:00')
+
+        out, requested = self._run(cfg, wm_file, lambda tt: tt == self.DAY1 + dt.timedelta(hours=3))
+
+        assert len(out) == 2, 'center_time interpolation should fall back, not skip the date'
+        assert len(requested) == 4
+
+    def test_every_date_out_of_range_still_raises(self, tmp_path: Path) -> None:
+        from RAiDER.models.customExceptions import NoWeatherModelData
+
+        wm_file = tmp_path / 'wm.nc'
+        wm_file.touch()
+        cfg = TestCalcDelaysFailedTimes._run_config(tmp_path)
+
+        with pytest.raises(NoWeatherModelData):
+            self._run(cfg, wm_file, lambda tt: True)
