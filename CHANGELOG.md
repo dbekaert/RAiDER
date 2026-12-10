@@ -7,7 +7,7 @@ and this project adheres to [PEP 440](https://www.python.org/dev/peps/pep-0440/)
 and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
-* [810](https://github.com/dbekaert/RAiDER/pull/810) - Fixed `checkContainment_raw` returning `False` for every weather model contained in the world box -- that is, every regional model. The final branch returned a bare `False` instead of testing whether the model covered the requested bounds, so cached raw files always looked unusable and `prepareWeatherModel` re-downloaded data already on disk.
+* [810](https://github.com/dbekaert/RAiDER/pull/810) - Fixed `checkContainment_raw` returning `False` for every weather model contained in the world box -- that is, every regional model. The final branch returned a bare `False` instead of testing whether the model covered the requested bounds, so cached raw files always looked unusable and `prepareWeatherModel` re-downloaded data already on disk.Pinned pandas<3: pandas 3 returns read-only arrays, which RAiDER writes into in place (e.g. interpolator.fillna3D), so every weather model failed to load.
 * [839](https://github.com/dbekaert/RAiDER/pull/839) - Fixed three bugs with issue tickets (#825, #676, #834), with regression tests for each:
   * `interpolateDEM` gave stations without an `Hgt_m` column the wrong heights unless the file was sorted by descending latitude ([825](https://github.com/dbekaert/RAiDER/issues/825)).
   * The run config's `look_dir` now reaches `Raytracing`, so left-looking sensors such as NISAR get the correct geometry ([676](https://github.com/dbekaert/RAiDER/issues/676)).
