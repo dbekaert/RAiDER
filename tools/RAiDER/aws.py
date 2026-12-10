@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from mimetypes import guess_type
 from pathlib import Path, PurePosixPath
-from typing import Optional, Union
 
 import boto3
 
@@ -32,7 +31,7 @@ def get_tag_set(file_name: str) -> dict:
     return tag_set
 
 
-def get_content_type(file_location: Union[Path, str]) -> str:
+def get_content_type(file_location: Path | str) -> str:
     """Guess the MIME type of a file from its name.
 
     Args:
@@ -67,7 +66,7 @@ def upload_file_to_s3(path_to_file: Path, bucket: str, prefix: str = '') -> None
     S3_CLIENT.put_object_tagging(Bucket=bucket, Key=key, Tagging=tag_set)
 
 
-def get_s3_file(bucket_name: str, bucket_prefix: str, file_type: str) -> Optional[Path]:
+def get_s3_file(bucket_name: str, bucket_prefix: str, file_type: str) -> Path | None:
     """Download the first file under an S3 prefix that ends with a given suffix.
 
     The file is saved to the current working directory under its own name.

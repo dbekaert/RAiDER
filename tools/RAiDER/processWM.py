@@ -12,9 +12,7 @@
 from __future__ import annotations
 
 import datetime as dt
-import os
 from pathlib import Path
-from typing import List, Optional, Tuple, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -32,11 +30,11 @@ from RAiDER.models.weatherModel import WeatherModel, checkContainment_raw, make_
 def prepareWeatherModel(
     weather_model: WeatherModel,
     time: dt.datetime,
-    ll_bounds: Union[List, Tuple, np.ndarray],
+    ll_bounds: list | tuple | np.ndarray,
     download_only: bool = False,
     makePlots: bool = False,
     force_download: bool = False,
-) -> Optional[str]:
+) -> str | None:
     """Parse inputs to download and prepare a weather model grid for interpolation.
 
     Args:
@@ -60,6 +58,7 @@ def prepareWeatherModel(
 
     # get the path to the less processed weather model file
     path_wm_raw = make_raw_weather_data_filename(wmLoc, weather_model.Model(), time)
+
     # get the path to the more processed (cropped) weather model file
     path_wm_crop = weather_model.out_file(wmLoc)
 
@@ -180,41 +179,8 @@ def batch_download_weather_model(
         path_wm_raw = Path(make_raw_weather_data_filename(wmLoc, weather_model.Model(), t))
         if not force_download and path_wm_raw.exists() and checkContainment_raw(path_wm_raw, ll_bounds):
             continue
-        os.makedirs(path_wm_raw.parent, exist_ok=True)
+        path_wm_raw.parent.mkdir(parents=True, exist_ok=True)
         missing.append((t, path_wm_raw))
 
     if missing:
         weather_model.batch_fetch(missing)
-
-
-def _weather_model_debug(los, lats, lons, ll_bounds, weather_model, wmLoc, time, out, download_only) -> None:
-    """RaiderWeatherModelDebug main function."""
-    logger.debug('Starting to run the weather model calculation with debugging plots')
-    logger.debug('Time type: %s', type(time))
-    logger.debug('Time: %s', time.strftime('%Y%m%d'))
-
-    # location of the weather model files
-    logger.debug('Beginning weather model pre-processing')
-    logger.debug('Download-only is %s', download_only)
-    if wmLoc is None:
-        wmLoc = os.path.join(out, 'weather_files')
-
-    # weather model calculation
-    wm_filename = make_weather_model_filename(weather_model['name'], time, ll_bounds)
-    weather_model_file = os.path.join(wmLoc, wm_filename)
-
-    if not os.path.exists(weather_model_file):
-        prepareWeatherModel(
-            weather_model,
-            time,
-            wmLoc=wmLoc,
-            lats=lats,
-            lons=lons,
-            ll_bounds=ll_bounds,
-            download_only=download_only,
-            makePlots=True,
-        )
-        try:
-            weather_model.write2NETCDF4(weather_model_file)
-        except:
-            logger.exception('Unable to save weathermodel to file')

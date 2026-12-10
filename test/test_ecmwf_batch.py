@@ -18,6 +18,8 @@ silently change.
 
 import argparse
 import datetime as dt
+
+from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 from typing import Optional

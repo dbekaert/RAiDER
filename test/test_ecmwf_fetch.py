@@ -190,7 +190,6 @@ def test_load_model_level_populates_the_model(era5: ERA5, fetched: Path) -> None
 def test_z_surface_round_trips_as_a_surface_field(era5: ERA5, fetched: Path) -> None:
     """The downloaded surface geopotential survives the post-processing unchanged."""
     with xr.open_dataset(fetched) as ds:
-        # on-disk layout: aligned on the level coordinate, like lnsp
         assert ds['z_surface'].dims == ('valid_time', 'sfc_level', 'latitude', 'longitude')
         assert ds['z_surface'].sizes['sfc_level'] == 1
 
