@@ -832,16 +832,16 @@ def main(
         dfz = pass_common_obs(dfr, dfz, localtime='Localtime')
         dfr = pass_common_obs(dfz, dfr, localtime='Localtime')
 
-    # use time-interval again to filter based on 'Localtime'
+    # Use time-interval again to filter based on 'Localtime'
     # to remove straggling observations outside of specified span
+    # i.e. filter again to trim the 1-day buffer
     if timeinterval:
+        time_col = 'Localtime' if local_time is not None else 'Datetime'
         dfz = dfz[
-            (dfz['Localtime'] >= start_date) & 
-            (dfz['Localtime'] <= end_date)
+            (dfz[time_col] >= start_date) & (dfz[time_col] <= end_date)
         ].reset_index(drop=True)
         dfr = dfr[
-            (dfr['Localtime'] >= start_date) & 
-            (dfr['Localtime'] <= end_date)
+            (dfr[time_col] >= start_date) & (dfr[time_col] <= end_date)
         ].reset_index(drop=True)
 
     # drop all lines with nans

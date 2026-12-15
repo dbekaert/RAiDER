@@ -536,7 +536,7 @@ def downloadGNSS() -> None:
         default=None,
         help=(
             "Provide either valid shapefile or Lat/Lon Bounding SNWE. "
-            "If passing SNWE, input must be in 0-centered latitude "
+            "If passing SNWE, input must be in 0-centered longitude "
             "convention (i.e. -180/180). "
             "Example: '19 20 -99.5 -98.5'"
         ),

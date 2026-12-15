@@ -7,7 +7,9 @@ and this project adheres to [PEP 440](https://www.python.org/dev/peps/pep-0440/)
 and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
-* [810](https://github.com/dbekaert/RAiDER/pull/810) - Fixed `checkContainment_raw` returning `False` for every weather model contained in the world box -- that is, every regional model. The final branch returned a bare `False` instead of testing whether the model covered the requested bounds, so cached raw files always looked unusable and `prepareWeatherModel` re-downloaded data already on disk.Pinned pandas<3: pandas 3 returns read-only arrays, which RAiDER writes into in place (e.g. interpolator.fillna3D), so every weather model failed to load.
+* [849](https://github.com/dbekaert/RAiDER/pull/849) - Fix handling of single-column station ID files in the gnss workflow.
+* [810](https://github.com/dbekaert/RAiDER/pull/810) - Fixed `checkContainment_raw` returning `False` for every weather model contained in the world box -- that is, every regional model. The final branch returned a bare `False` instead of testing whether the model covered the requested bounds, so cached raw files always looked unusable and `prepareWeatherModel` re-downloaded data already on disk.
+  * Pinned `pandas < 3`: pandas 3 returns read-only arrays, which RAiDER writes into in place (e.g. interpolator.fillna3D), so every weather model failed to load.
 * [839](https://github.com/dbekaert/RAiDER/pull/839) - Fixed three bugs with issue tickets (#825, #676, #834), with regression tests for each:
   * `interpolateDEM` gave stations without an `Hgt_m` column the wrong heights unless the file was sorted by descending latitude ([825](https://github.com/dbekaert/RAiDER/issues/825)).
   * The run config's `look_dir` now reaches `Raytracing`, so left-looking sensors such as NISAR get the correct geometry ([676](https://github.com/dbekaert/RAiDER/issues/676)).
@@ -24,6 +26,15 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * [823](https://github.com/dbekaert/RAiDER/pull/823) - Stopped the test suite from writing derived weather models into the repository. `combine_weather_files` writes the time-interpolated model next to its inputs, so fixtures pointing at tracked directories overwrote two committed `_timeInterp_` files under `test/gunw_test_data` and rewrote ~165 MB of derived models into `test/gunw_azimuth_test_data` on every run. The derived filenames come from the GUNW scene's fixed center time, so each run overwrote the previous one rather than accumulating, and a blanket `.gitignore` entry kept all of it out of `git status`. The derived products are now untracked, the entries that concealed them have been removed so a regression shows up in `git status`, and the weather-file fixtures hand tests a scratch directory of symlinks so the output lands outside the repo. A session-level check fails the run if a weather model appears in a tracked fixture directory. Because `tmp_path_factory` hands each worker its own directory, the fixtures are also safe to run under `pytest-xdist`, where parallel workers previously raced to write one file in the repository; the session check itself is not xdist-aware and has not been exercised under `-n`.
 * [816](https://github.com/dbekaert/RAiDER/pull/816) - Stopped offering Herbie the retired University of Utah Pando mirrors when looking for HRRR data. Herbie tries each source it knows until one has the file, so the dead `pando`/`pando2` hosts only cost time when no source has the file -- but that is exactly what an availability check asks, and both hosts still resolve in DNS while accepting no connections. `check_hrrr_dataset_availability` therefore raised `ConnectTimeout` after ~150 s for an unavailable time instead of returning `False`; it now answers in ~1 s. The source list is filtered from the model's own Herbie template rather than hard-coded, so new mirrors are picked up automatically and each model keeps Herbie's ordering.
 * [811](https://github.com/dbekaert/RAiDER/pull/811) - Fixed a north-south flip in the ECMWF/ERA-5 model-level reader. `_load_model_level` reversed only the level axis of the geopotential cube (`z[::-1]`) while `t`, `q`, and `lnsp` had their latitude axis reversed, leaving heights mirrored in latitude relative to the meteorology. Surface height and surface pressure were anti-correlated (r = -0.54 where physics requires ~+1); sea-level ZTD over a 3-degree box spanned 1621-3233 mm instead of 2239-2395 mm. The error is antisymmetric in latitude, so it largely cancels in a domain average while being severe at individual points.
+* [801](https://github.com/dbekaert/RAiDER/pull/801) - Fixed the leap-year filter in seasonal subsetting by using element-wise ~ instead of not.
+* [794](https://github.com/dbekaert/RAiDER/pull/794) - Circumvent ongoing migration of data in the UNR archive such that data from much of the eastern hemisphere is disrupted after 2023. 
+* [787](https://github.com/dbekaert/RAiDER/pull/787) - Updated weather model uncertainty estimation and included error thresholds to discard unreliable observations.
+* [782](https://github.com/dbekaert/RAiDER/pull/782) - Fixed bug with handling corrupted or non-existent UNR hosted GNSS ZIP files.
+* [781](https://github.com/dbekaert/RAiDER/pull/781) - In the combine workflow, accurately pass and write out matching midnight datetimes.
+* [775](https://github.com/dbekaert/RAiDER/pull/775) - Fixed bug in managing longitude conventions for GNSS download bounding box input.
+* [774](https://github.com/dbekaert/RAiDER/pull/774) - Fixed inconsistent Lat/Lon mapping in combine workflow which leads to localtime matching problems.
+* [773](https://github.com/dbekaert/RAiDER/pull/773) - Fixed bug with loading metadata in the stats workflow when replotting data.
+* [772](https://github.com/dbekaert/RAiDER/pull/772) - For GNSS download, pull in new IGS20 processed data which is being supported in forward processing mode.
 
 ### Changed
 * [822](https://github.com/dbekaert/RAiDER/pull/822) - Height datums are now explicit. Heights previously flowed into weather-model sampling unconverted, silently treating every source as geoid; each source is now kept in its own datum -- ellipsoidal for GNSS positions and ISCE geometry rasters, geoid for GLO-30 DEMs -- and converted only where a consumer needs the other. **Behaviour changes for existing inputs:**
@@ -53,10 +64,18 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   * `Lat`/`Lon`/`Hgt_m` are backfilled into the GNSS frame from the RAiDER delay file, keyed on station ID, for GNSS ZTD files that carry no station coordinates.
   * The workflow now aborts with an explanatory error when the RAiDER and GNSS files share no common observations, rather than passing empty frames into the per-station variance analysis and failing later with a `KeyError` on a column that was never created.
 * [808](https://github.com/dbekaert/RAiDER/pull/808) - Use `xarray.open_dataset` instead of `load_dataset` for memory efficiency, and guard weather-model file reads with explicit error handling so that datasets are always closed. Dropped the redundant full-cube `shutil.copy` from the ECMWF model-level download, and added regression tests covering the layout contract between `ECMWF._get_from_cds` and `ECMWF._makeDataCubes`.
+* [791](https://github.com/dbekaert/RAiDER/pull/791) - Updated warning message to reflect the number of dropped stations due to NaN values, and adjust logging lines for `raiderCombine.py` workflow such that every message is not a warning.
+* [788](https://github.com/dbekaert/RAiDER/pull/788) - Streamlined the logic for handling stations where σ_model² < 0, specifically by default such cases are set to nan, but a user may clamp σ_model² to 0 instead by specifying the `--no-allow-nan` for `raiderCombine.py`.
 
 ### Added
 * [833](https://github.com/dbekaert/RAiDER/pull/833) - Added tests to `test/test_processWM.py` to bring test coverage of `processWM.py` to 100%, formatted and linted `processWM.py` with ruff, and removed the unused and broken `_weather_model_debug` function.
 * [832](https://github.com/dbekaert/RAiDER/pull/832) - Added `test/test_aws.py` to bring test coverage of `aws.py` to 100%, and formatted and linted `aws.py` with ruff.
+* [792](https://github.com/dbekaert/RAiDER/pull/792) - Added temporal subsetting to `raiderCombine.py` workflow to more seamlessly support annual statistical analyses.
+* [790](https://github.com/dbekaert/RAiDER/pull/790) - Added a test in `test_interpolator.py` to put test coverage to 100% and linted file.
+* [789](https://github.com/dbekaert/RAiDER/pull/789) - Introduce `min_pct_days` option to filter stations based on global days percentage.
+* [788](https://github.com/dbekaert/RAiDER/pull/788) - Updated `variance_analysis` function to include global date tracking parameters and modified datetime handling for station start and end dates.
+* [784](https://github.com/dbekaert/RAiDER/pull/784) - Added support to compute and pass weather model uncertainty in `raiderCombine.py` and `raiderStats.py` workflow.
+* [771](https://github.com/dbekaert/RAiDER/pull/771) - Support in concatenation script to pass wildcard for `--raiderDir` and `--gnssDir` added back in.
 
 ## [0.6.0]
 ### Removed
@@ -64,19 +83,9 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * [753](https://github.com/dbekaert/RAiDER/pull/753) - Removed support for ERA-Interim.
 
 ### Changed
-* [791](https://github.com/dbekaert/RAiDER/pull/791) - Updated warning message to reflect the number of dropped stations due to NaN values, and adjust logging lines for `raiderCombine.py` workflow such that every message is not a warning.
-* [788](https://github.com/dbekaert/RAiDER/pull/788) - Streamlined the logic for handling stations where σ_model² < 0, specifically by default such cases are set to nan, but a user may clamp σ_model² to 0 instead by specifying the `--no-allow-nan` for `raiderCombine.py`.
 * [743](https://github.com/dbekaert/RAiDER/pull/743) - Switched from HTTPS to DAP4 for retrieving MERRA2 data, and suppressed a warning for using DAP4 for GMAO data where doing so is not possible.
 
 ### Fixed
-* [794](https://github.com/dbekaert/RAiDER/pull/794) - Circumvent ongoing migration of data in the UNR archive such that data from much of the eastern hemisphere is disrupted after 2023. 
-* [787](https://github.com/dbekaert/RAiDER/pull/787) - Updated weather model uncertainty estimation and included error thresholds to discard unreliable observations.
-* [782](https://github.com/dbekaert/RAiDER/pull/782) - Fixed bug with handling corrupted or non-existent UNR hosted GNSS ZIP files.
-* [781](https://github.com/dbekaert/RAiDER/pull/781) - In the combine workflow, accurately pass and write out matching midnight datetimes.
-* [775](https://github.com/dbekaert/RAiDER/pull/775) - Fixed bug in managing longitude conventions for GNSS download bounding box input.
-* [774](https://github.com/dbekaert/RAiDER/pull/774) - Fixed inconsistent Lat/Lon mapping in combine workflow which leads to localtime matching problems.
-* [773](https://github.com/dbekaert/RAiDER/pull/773) - Fixed bug with loading metadata in the stats workflow when replotting data.
-* [772](https://github.com/dbekaert/RAiDER/pull/772) - For GNSS download, pull in new IGS20 processed data which is being supported in forward processing mode.
 * [765](https://github.com/dbekaert/RAiDER/pull/765) - Fixed a dead link to "Installing from Source" in the ReadMe.
 * [759](https://github.com/dbekaert/RAiDER/pull/759) - Added a `browse` S3 tag for `.png` files when uploaded to AWS.
 * [751](https://github.com/dbekaert/RAiDER/pull/751) - Fixed ERA-5 interface for a change to its API that requires pressure variables to be requested separately from temperature and humidity.
@@ -88,12 +97,6 @@ and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * [731](https://github.com/dbekaert/RAiDER/pull/731) - Fixed fetch routine for GMAO.
 
 ### Added
-* [792](https://github.com/dbekaert/RAiDER/pull/792) - Added temporal subsetting to `raiderCombine.py` workflow to more seamlessly support annual statistical analyses.
-* [790](https://github.com/dbekaert/RAiDER/pull/790) - Added a test in `test_interpolator.py` to put test coverage to 100% and linted file.
-* [789](https://github.com/dbekaert/RAiDER/pull/789) - Introduce `min_pct_days` option to filter stations based on global days percentage.
-* [788](https://github.com/dbekaert/RAiDER/pull/788) - Updated `variance_analysis` function to include global date tracking parameters and modified datetime handling for station start and end dates.
-* [784](https://github.com/dbekaert/RAiDER/pull/784) - Added support to compute and pass weather model uncertainty in `raiderCombine.py` and `raiderStats.py` workflow.
-* [771](https://github.com/dbekaert/RAiDER/pull/771) - Support in concatenation script to pass wildcard for `--raiderDir` and `--gnssDir` added back in.
 * [762](https://github.com/dbekaert/RAiDER/pull/762) - Added lockfiles through conda-lock to the repo, documentation, and CircleCI runners.
 * [761](https://github.com/dbekaert/RAiDER/pull/761) - Added Python 3.13 support.
 * [747](https://github.com/dbekaert/RAiDER/pull/747) - Added support for run config time format `%H:%M:%S` (without quotes).
