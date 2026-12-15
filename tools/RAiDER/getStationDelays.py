@@ -215,17 +215,23 @@ def get_station_data(inFile, dateList, gps_repo=None, numCPUs=8, outDir=None, re
     if not Path.exists(pathbase):
         Path.mkdir(pathbase)
 
-    returnTime = seconds_of_day(returnTime)
-    # print warning if not divisible by 3 seconds
-    if returnTime % 3 != 0:
-        index = np.argmin(np.abs(np.array(list(range(0, 86400, 300))) - returnTime))
-        updatedreturnTime = str(dt.timedelta(seconds=list(range(0, 86400, 300))[index]))
-        logger.warning(
-            'input time %s not divisible by 3 seconds, so next closest time %s will be chosen',
-            returnTime,
-            updatedreturnTime,
-        )
-        returnTime = updatedreturnTime
+    if returnTime is not None:
+        returnTime = seconds_of_day(returnTime)
+        # print warning if not divisible by 3 seconds
+        if returnTime % 3 != 0:
+            index = np.argmin(
+                np.abs(np.array(list(range(0, 86400, 300))) - returnTime)
+            )
+            updatedreturnTime = str(
+                dt.timedelta(seconds=list(range(0, 86400, 300))[index])
+            )
+            logger.warning(
+                'input time %s not divisible by 3 seconds, so next '
+                'closest time %s will be chosen',
+                returnTime,
+                updatedreturnTime,
+            )
+            returnTime = updatedreturnTime
 
     # get list of station zip files
     inFile_df = pd.read_csv(inFile)
@@ -296,19 +302,29 @@ def get_station_data(inFile, dateList, gps_repo=None, numCPUs=8, outDir=None, re
     keys = origstats.columns
     lat_keys = ['lat', 'latitude', 'Lat', 'Latitude']
     lon_keys = ['lon', 'longitude', 'Lon', 'Longitude']
-    lat_key = [ik for ik in lat_keys if ik in keys][0]
-    lon_key = [ik for ik in lon_keys if ik in keys][0]
-    origstats.rename(columns={lat_key: 'Lat', lon_key: 'Lon'}, inplace=True)
+    matched_lats = [ik for ik in lat_keys if ik in keys]
+    matched_lons = [ik for ik in lon_keys if ik in keys]
 
     stats = pd.read_csv(name)
-    stats = pd.merge(
-        left=stats, right=origstats[['ID', 'Lat', 'Lon', 'Hgt_m']], how='left', left_on='ID', right_on='ID'
-    )
-    # drop all lines with nans and sort by station ID and year
-    stats.dropna(how='any', inplace=True)
-    # drop all duplicate lines
+    if matched_lats and matched_lons:
+        origstats.rename(
+            columns={matched_lats[0]: 'Lat', matched_lons[0]: 'Lon'},
+            inplace=True,
+        )
+        extra_cols = [
+            c for c in ('Lat', 'Lon', 'Hgt_m') if c in origstats.columns
+        ]
+        if extra_cols and 'ID' in origstats.columns:
+            stats = pd.merge(
+                left=stats,
+                right=origstats[['ID'] + extra_cols].drop_duplicates('ID'),
+                how='left',
+                on='ID',
+            )
+
+    # drop all duplicate lines and sort by station ID and Date
     stats.drop_duplicates(inplace=True)
-    stats.sort_values(['ID', 'Date'])
+    stats = stats.sort_values(['ID', 'Date'])
     stats.to_csv(name, index=False)
     del origstats, stats
 
@@ -322,9 +338,11 @@ def get_date(stationFile: Union[str, Path]) -> tuple[dt.datetime, int, int]:
     return date, year, doy
 
 
-def seconds_of_day(returnTime: Union[dt.datetime, str]) -> int:
+def seconds_of_day(returnTime) -> Union[int, None]:
     """Convert HH:MM:SS format time-tag to seconds of day."""
-    if isinstance(returnTime, dt.time):
+    if returnTime is None:
+        return None
+    if isinstance(returnTime, (dt.datetime, dt.time)):
         h, m, s = returnTime.hour, returnTime.minute, returnTime.second
     else:
         h, m, s = map(int, returnTime.split(':'))

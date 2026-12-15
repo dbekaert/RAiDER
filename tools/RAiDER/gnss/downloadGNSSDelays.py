@@ -33,12 +33,14 @@ def get_station_list(
     Creates a list of stations inside a lat/lon bounding box from a source.
 
     Args:
-        bbox: list of float     - length-4 list of floats that describes a bounding box.
-                                  Format is S N W E
-        station_file: str       - Name of a .csv or .txt file to read containing station IDs
-        writeStationFile: bool  - Whether to write out the station dataframe to a .csv file
-        writeLoc: string    - Directory to write data
-        name_appendix: str  - name to append to output file
+        bbox: list of float     - length-4 list of floats that describes a
+                                  bounding box. Format is S N W E
+        stationFile: str        - Name of a .csv or .txt file to read
+                                  containing station IDs
+        writeStationFile: bool  - Whether to write out the station dataframe
+                                  to a .csv file
+        writeLoc: string        - Directory to write data
+        name_appendix: str      - name to append to output file
 
     Returns:
         stations: list of strings        - station IDs to access
@@ -47,24 +49,46 @@ def get_station_list(
     if stationFile is not None:
         try:
             station_data = pd.read_csv(stationFile)
-        except:
-            stations = []
+            if 'ID' not in station_data.columns:
+                if len(station_data.columns) == 1:
+                    ids = (
+                        pd.read_csv(stationFile, header=None)
+                        .iloc[:, 0]
+                        .dropna()
+                        .astype(str)
+                        .str.strip()
+                    )
+                    station_data = pd.DataFrame(
+                        {'ID': [s for s in ids if s]}
+                    )
+                else:
+                    raise ValueError("Missing 'ID' column")
+        except Exception:
             with open(stationFile) as f:
-                for k, line in enumerate(f):
-                    if k == 0:
-                        names = line.strip().split()
-                    else:
-                        stations.append([line.strip().split()])
-            station_data = pd.DataFrame(stations, columns=names)         
+                lines = [
+                    line.strip().split() for line in f if line.strip()
+                ]
+            if lines and 'ID' in lines[0]:
+                station_data = pd.DataFrame(lines[1:], columns=lines[0])
+            else:
+                station_data = pd.DataFrame(
+                    {'ID': [parts[0] for parts in lines]}
+                )
     else:
         station_data = get_stats_by_llh(llhBox=bbox)
 
     # write to file and pass final stations list
     if writeStationFile:
-        output_file = os.path.join(writeLoc or os.getcwd(), NEW_STATION_FILENAME + name_appendix + '.csv')
+        output_file = os.path.join(
+            writeLoc or os.getcwd(),
+            NEW_STATION_FILENAME + name_appendix + '.csv',
+        )
         station_data.to_csv(output_file, index=False)
 
-    return list(station_data['ID'].values), [output_file if writeStationFile else station_data][0]
+    return (
+        list(station_data['ID'].values),
+        [output_file if writeStationFile else station_data][0],
+    )
 
 
 def get_stats_by_llh(llhBox=None, baseURL=_UNR_URL):
